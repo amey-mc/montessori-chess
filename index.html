@@ -1,0 +1,1092 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Montessori Chess</title>
+<!--
+  ╔══════════════════════════════════════════════════════════════╗
+  ║  MONTESSORI CHESS  —  SharePoint Hosted                     ║
+  ║  Upload this file to:                                       ║
+  ║  IT & Software / Montessori Chess (document library)        ║
+  ║                                                             ║
+  ║  SETUP STEPS                                                ║
+  ║  1. Create 3 SharePoint Lists (see below)                   ║
+  ║  2. Create 2 Power Automate flows (see flow-spec.md)        ║
+  ║  3. Fill in CONFIG section below                            ║
+  ║  4. Upload this file, share the link in Montessori Connect  ║
+  ╚══════════════════════════════════════════════════════════════╝
+
+  ── SHAREPOINT LISTS TO CREATE ──────────────────────────────────
+  Go to: https://netorgft11361425.sharepoint.com/sites/MontessoriCareLibrary
+  → Site Contents → New → List
+
+  LIST 1: ChessGames
+    Columns (all Single line of text unless noted):
+      Title          (rename default — use as GameId)
+      WhitePlayer    Single line
+      BlackPlayer    Single line
+      Status         Single line   (active/checkmate/stalemate/resigned/timeout/draw)
+      Winner         Single line   (w / b / empty)
+      GameState      Multiple lines, Plain text  ← stores full JSON
+      CreatedAt      Number
+
+  LIST 2: ChessInvites
+    Columns:
+      Title          (rename → InviteId)
+      FromPlayer     Single line
+      ToPlayer       Single line
+      FromName       Single line
+      ToName         Single line
+      Status         Single line   (pending/accepted/declined/cancelled)
+      GameId         Single line
+      CreatedAt      Number
+
+  LIST 3: ChessStats
+    Columns:
+      Title          (rename → UserId)
+      Wins           Number
+      Draws          Number
+      Losses         Number
+
+  ── POWER AUTOMATE FLOWS ────────────────────────────────────────
+  See the companion flow-spec artifact for full step-by-step.
+  Flow 1: MC Chess – Challenge Email
+  Flow 2: MC Chess – Result to Teams
+
+  ────────────────────────────────────────────────────────────────
+-->
+<script>
+// ══════════════════════════════════════════════════════
+// CONFIG  — fill these in before uploading
+// ══════════════════════════════════════════════════════
+const CONFIG = {
+  // Your SharePoint site (no trailing slash)
+  siteUrl: "https://netorgft11361425.sharepoint.com/sites/MontessoriCareLibrary",
+
+  // Direct URL to this HTML file once uploaded (used in emails)
+  // Example: https://netorgft11361425.sharepoint.com/sites/MontessoriCareLibrary/Shared%20Documents/IT%20%26%20Software/Montessori%20Chess/chess.html
+  appUrl: "YOUR_CHESS_HTML_URL_HERE",
+
+  // Power Automate HTTP trigger URLs (get these after creating the flows)
+  challengeFlowUrl: "YOUR_CHALLENGE_FLOW_HTTP_TRIGGER_URL",
+  resultFlowUrl:    "YOUR_RESULT_FLOW_HTTP_TRIGGER_URL",
+};
+
+// ══════════════════════════════════════════════════════
+// STAFF ROSTER
+// ══════════════════════════════════════════════════════
+const STAFF = [
+  { id:"amey",    name:"Amey Borkar",          role:"Chief Agent Officer",      email:"amey@montessoricare.com.au" },
+  { id:"alex",    name:"Alex Loucas",           role:"Marketing Manager",        email:"alex@montessoricare.com.au" },
+  { id:"james",   name:"James Webb",            role:"Rostering Manager",        email:"james@montessoricare.com.au" },
+  { id:"shaheen", name:"Shaheen Asad",          role:"CRM",                      email:"shaheen@montessoricare.com.au" },
+  { id:"connor",  name:"Connor Quinlan",        role:"CRM",                      email:"connor@montessoricare.com.au" },
+  { id:"joe",     name:"Joe",                   role:"BDM",                      email:"joe@montessoricare.com.au" },
+  { id:"john",    name:"John Ta",               role:"Senior Finance Manager",   email:"john@montessoricare.com.au" },
+  { id:"kim_t",   name:"Kim Turnbull",          role:"Clinical Manager",         email:"kim.turnbull@montessoricare.com.au" },
+  { id:"kim_f",   name:"Kim Francisco",         role:"Executive Assistant",      email:"kim@montessoricare.com.au" },
+  { id:"alberto", name:"Alberto Lopez",         role:"Disability Support Leader",email:"alberto@montessoricare.com.au" },
+  { id:"marcus",  name:"Marcus Fasanella-Heap", role:"Rostering Intern",         email:"marcus@montessoricare.com.au" },
+  { id:"trina",   name:"Trina",                 role:"Recruitment Intern",       email:"trina@montessoricare.com.au" },
+  { id:"liza",    name:"Liza",                  role:"Social Media (Offshore)",  email:"liza@montessoricare.com.au" },
+  { id:"rhona",   name:"Rhona",                 role:"Design (Offshore)",        email:"rhona@montessoricare.com.au" },
+  { id:"darell",  name:"Darell",                role:"Web Developer (Offshore)", email:"darell@montessoricare.com.au" },
+];
+
+const staffById    = id => STAFF.find(s => s.id === id);
+const staffByEmail = em => STAFF.find(s => s.email.toLowerCase() === em.toLowerCase());
+</script>
+
+<!-- MSAL -->
+<script src="https://alcdn.msauth.net/browser/2.38.3/js/msal-browser.min.js"></script>
+<!-- React + Babel -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@500;700;800&family=Inter:wght@300;400;500;600;700&display=swap');
+:root{--iv:#F5EDDE;--cr:#EFE4CC;--pa:#FAF5EA;--nv:#1C2B4A;--bl:#1B5FA8;--gd:#F5C842;--gd2:#C99A20;--mh:#6B3410;--wd:#8B5A2B;--ink:#1a1a1a;--mt:#6e6254;--ln:#d9cdb4;--red:#8B2E3A;}
+*{box-sizing:border-box;margin:0;padding:0;}
+html,body,#root{height:100%;font-family:'Inter',sans-serif;background:var(--iv);color:var(--ink);}
+.app{min-height:100vh;}
+
+/* SPLASH */
+.splash{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:14px;padding:20px;}
+.splash-crest{width:64px;height:64px;background:var(--nv);color:var(--gd);display:flex;align-items:center;justify-content:center;border-radius:50%;font-size:30px;}
+.splash-title{font-family:'Playfair Display',serif;font-size:34px;color:var(--nv);font-weight:700;}
+.splash-sub{color:var(--mt);font-size:14px;text-align:center;max-width:340px;}
+.splash-err{color:var(--red);font-size:13px;max-width:400px;text-align:center;background:rgba(139,46,58,0.08);padding:12px 16px;border-radius:4px;border:1px solid rgba(139,46,58,0.2);}
+
+/* NAME PICKER */
+.picker{max-width:700px;width:100%;background:var(--pa);border:1px solid var(--ln);border-radius:4px;padding:40px 36px;box-shadow:0 8px 30px rgba(28,43,74,0.12);position:relative;}
+.picker::before{content:'';position:absolute;inset:6px;border:1px solid var(--gd2);border-radius:2px;pointer-events:none;opacity:0.35;}
+.picker-title{font-family:'Playfair Display',serif;font-size:28px;color:var(--nv);font-weight:700;text-align:center;margin-bottom:6px;}
+.picker-sub{text-align:center;color:var(--mt);font-size:13px;margin-bottom:24px;font-style:italic;}
+.picker-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;}
+.picker-btn{background:var(--iv);border:1px solid var(--ln);padding:12px 14px;text-align:left;cursor:pointer;border-radius:3px;transition:all 0.18s;font-family:inherit;}
+.picker-btn:hover{background:var(--nv);border-color:var(--nv);transform:translateY(-2px);}
+.picker-btn:hover .pbn,.picker-btn:hover .pbr{color:var(--iv);}
+.picker-btn:hover .pbr{color:var(--gd);}
+.pbn{font-weight:600;font-size:13px;color:var(--nv);margin-bottom:2px;}
+.pbr{font-size:11px;color:var(--mt);}
+
+/* HEADER */
+.hdr{display:flex;justify-content:space-between;align-items:center;padding:13px 24px;background:var(--nv);color:#fff;border-bottom:3px solid var(--gd);}
+.hdr-l{display:flex;align-items:center;gap:12px;}
+.hcrest{width:34px;height:34px;background:var(--gd);color:var(--nv);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:17px;}
+.htitle{font-family:'Playfair Display',serif;font-size:19px;font-weight:700;}
+.hsub{font-size:10px;letter-spacing:2px;text-transform:uppercase;color:var(--gd);opacity:.85;}
+.hdr-r{display:flex;align-items:center;gap:12px;}
+.hme-name{font-weight:600;font-size:13px;}
+.hme-role{font-size:10px;opacity:.7;text-align:right;}
+.hso{background:transparent;border:1px solid rgba(255,255,255,.25);color:#fff;padding:7px;border-radius:50%;cursor:pointer;font-size:14px;transition:all .2s;}
+.hso:hover{background:var(--gd);color:var(--nv);}
+
+/* LOBBY */
+.lobby{max-width:1080px;margin:0 auto;padding:24px;}
+.hero{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:22px;padding-bottom:22px;border-bottom:1px solid var(--ln);gap:16px;flex-wrap:wrap;}
+.kicker{font-size:10px;letter-spacing:2.5px;text-transform:uppercase;color:var(--gd2);font-weight:600;}
+.heading{font-family:'Playfair Display',serif;font-size:38px;font-weight:700;color:var(--nv);margin:4px 0 6px;letter-spacing:-1px;line-height:1;}
+.hbody{color:var(--mt);font-size:13px;max-width:400px;}
+.chlbtn{background:var(--nv);color:var(--gd);border:none;padding:12px 18px;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer;border-radius:3px;display:flex;align-items:center;gap:8px;transition:all .2s;white-space:nowrap;flex-shrink:0;}
+.chlbtn:hover{background:var(--bl);transform:translateY(-2px);}
+
+/* INVITES */
+.inv-strip{display:flex;flex-direction:column;gap:8px;margin-bottom:18px;}
+.inv-card{display:flex;align-items:center;gap:12px;background:var(--pa);border:1px solid var(--gd);border-left:4px solid var(--gd);padding:12px 16px;border-radius:3px;flex-wrap:wrap;}
+.inv-icon{width:36px;height:36px;background:var(--gd);color:var(--nv);border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:17px;flex-shrink:0;}
+.inv-body{flex:1;min-width:160px;}
+.inv-title{font-size:13px;color:var(--nv);margin-bottom:2px;}
+.inv-sub{font-size:11px;color:var(--mt);}
+.inv-actions{display:flex;gap:6px;}
+
+/* TABS */
+.tabs{display:flex;gap:2px;margin-bottom:16px;border-bottom:2px solid var(--ln);overflow-x:auto;}
+.tab{background:transparent;border:none;padding:9px 14px;font-family:inherit;font-size:12px;font-weight:500;color:var(--mt);cursor:pointer;display:flex;align-items:center;gap:5px;border-bottom:2px solid transparent;margin-bottom:-2px;transition:all .15s;white-space:nowrap;}
+.tab:hover{color:var(--nv);}
+.tab.on{color:var(--nv);border-bottom-color:var(--gd);font-weight:600;}
+.pill{background:var(--gd);color:var(--nv);padding:1px 6px;font-size:10px;border-radius:10px;font-weight:700;}
+
+/* GAME CARDS */
+.ggrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;}
+.gcard{background:var(--pa);border:1px solid var(--ln);border-radius:4px;padding:14px;cursor:pointer;text-align:left;font-family:inherit;transition:all .2s;display:flex;flex-direction:column;gap:10px;}
+.gcard:hover{transform:translateY(-2px);box-shadow:0 8px 30px rgba(28,43,74,.1);border-color:var(--gd);}
+.gcard.yturn{border-color:var(--gd);border-left:4px solid var(--gd);}
+.gcpl{display:flex;align-items:center;gap:8px;}
+.gcp{flex:1;display:flex;align-items:center;gap:6px;min-width:0;}
+.gcp.blk{flex-direction:row-reverse;text-align:right;}
+.gcdisc{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:17px;flex-shrink:0;}
+.gcdisc-w{background:#fff;color:var(--nv);border:1px solid var(--ln);}
+.gcdisc-b{background:var(--nv);color:var(--gd);}
+.gcpn{font-weight:600;font-size:12px;color:var(--nv);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.gcvs{font-size:10px;color:var(--mt);font-style:italic;flex-shrink:0;}
+.gcft{display:flex;justify-content:space-between;align-items:center;padding-top:8px;border-top:1px dashed var(--ln);}
+.gcst{font-size:11px;color:var(--mt);}
+.gcturn{font-size:10px;font-weight:700;color:var(--nv);background:var(--gd);padding:2px 6px;border-radius:10px;text-transform:uppercase;}
+.gcw{font-size:10px;color:var(--mt);}
+
+/* EMPTY */
+.empty{padding:48px 20px;text-align:center;color:var(--mt);}
+.empty-icon{font-size:32px;margin-bottom:10px;}
+.empty-t{font-family:'Playfair Display',serif;font-size:17px;color:var(--nv);margin-bottom:4px;}
+.empty-b{font-size:12px;}
+
+/* LEADERBOARD */
+.lb{background:var(--pa);border:1px solid var(--ln);border-radius:4px;overflow:hidden;}
+.lb-hdr{display:grid;grid-template-columns:44px 1fr 50px 50px 50px 58px;padding:10px 14px;background:var(--nv);color:var(--gd);font-size:10px;letter-spacing:1.5px;text-transform:uppercase;font-weight:600;}
+.lb-row{display:grid;grid-template-columns:44px 1fr 50px 50px 50px 58px;padding:10px 14px;align-items:center;border-bottom:1px solid var(--ln);transition:background .15s;}
+.lb-row:hover{background:var(--cr);}
+.lb-row.me{background:linear-gradient(to right,rgba(245,200,66,.15),transparent);}
+.lb-rk{font-family:'Playfair Display',serif;font-size:16px;color:var(--gd2);font-weight:700;}
+.lb-pn{font-weight:600;font-size:13px;color:var(--nv);}
+.lb-pr{font-size:10px;color:var(--mt);}
+.lb-col{text-align:center;font-size:13px;}
+.lb-pts{font-weight:700;color:var(--nv);font-size:15px;}
+.lb-note{padding:10px 14px;text-align:center;font-size:10px;color:var(--mt);font-style:italic;border-top:1px solid var(--ln);}
+
+/* BUTTONS */
+.btn-p{background:var(--nv);color:var(--gd);border:none;padding:7px 13px;font-family:inherit;font-size:12px;font-weight:600;cursor:pointer;border-radius:3px;display:inline-flex;align-items:center;gap:5px;transition:all .15s;}
+.btn-p:hover:not(:disabled){background:var(--bl);}
+.btn-p:disabled{opacity:.5;cursor:not-allowed;}
+.btn-g{background:transparent;color:var(--nv);border:1px solid var(--ln);padding:7px 13px;font-family:inherit;font-size:12px;font-weight:500;cursor:pointer;border-radius:3px;display:inline-flex;align-items:center;gap:5px;transition:all .15s;}
+.btn-g:hover{background:var(--cr);border-color:var(--nv);}
+.btn-g.danger{color:var(--red);border-color:rgba(139,46,58,.3);}
+.btn-g.danger:hover{background:rgba(139,46,58,.08);border-color:var(--red);}
+
+/* MODAL */
+.overlay{position:fixed;inset:0;background:rgba(28,43,74,.6);display:flex;align-items:center;justify-content:center;z-index:100;padding:20px;backdrop-filter:blur(3px);}
+.modal{background:var(--pa);border-radius:4px;max-width:500px;width:100%;max-height:85vh;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.3);border:1px solid var(--gd);}
+.mhdr{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid var(--ln);}
+.mhdr h3{font-family:'Playfair Display',serif;font-size:19px;color:var(--nv);font-weight:700;}
+.mclose{background:transparent;border:none;cursor:pointer;color:var(--mt);padding:4px;font-size:18px;line-height:1;}
+.mbody{padding:12px 18px;overflow-y:auto;flex:1;max-height:400px;}
+.mftr{display:flex;justify-content:flex-end;gap:7px;padding:12px 18px;border-top:1px solid var(--ln);}
+.chlist{display:flex;flex-direction:column;gap:3px;}
+.chopt{display:flex;align-items:center;gap:10px;padding:9px 10px;background:transparent;border:1px solid var(--ln);border-radius:3px;cursor:pointer;font-family:inherit;text-align:left;transition:all .15s;width:100%;}
+.chopt:hover{background:var(--cr);border-color:var(--nv);}
+.chopt.sel{border-color:var(--gd);background:rgba(245,200,66,.15);}
+.coav{width:34px;height:34px;background:var(--nv);color:var(--gd);border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:11px;flex-shrink:0;}
+.con{font-weight:600;font-size:13px;color:var(--nv);}
+.cor{font-size:11px;color:var(--mt);}
+
+/* GAME ROOM */
+.gr{max-width:1080px;margin:0 auto;padding:16px 22px;}
+.gr-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;}
+.gr-back{background:transparent;border:none;cursor:pointer;font-family:inherit;font-size:12px;color:var(--nv);padding:3px 0;}
+.gr-back:hover{color:var(--gd2);}
+.gr-spec{font-size:11px;color:var(--mt);padding:4px 10px;background:var(--pa);border-radius:12px;border:1px solid var(--ln);}
+.gr-layout{display:grid;grid-template-columns:1fr 286px;gap:18px;}
+@media(max-width:820px){.gr-layout{grid-template-columns:1fr;}}
+.gr-main{display:flex;flex-direction:column;gap:7px;}
+
+/* PLAYER BAR */
+.pb{display:flex;justify-content:space-between;align-items:center;padding:8px 13px;background:var(--pa);border:1px solid var(--ln);border-radius:3px;transition:all .2s;}
+.pb.on{border-color:var(--gd);box-shadow:0 0 0 2px rgba(245,200,66,.2);}
+.pb-l{display:flex;align-items:center;gap:9px;flex:1;min-width:0;}
+.pbdisc{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:17px;flex-shrink:0;}
+.pbdisc-w{background:#fff;color:var(--nv);border:1px solid var(--ln);}
+.pbdisc-b{background:var(--nv);color:var(--gd);}
+.pbnm{font-weight:600;font-size:13px;color:var(--nv);display:flex;align-items:center;gap:5px;}
+.pbyou{font-size:9px;padding:1px 5px;background:var(--gd);color:var(--nv);border-radius:8px;font-weight:700;}
+.pbrl{font-size:10px;color:var(--mt);}
+.pbcap{display:flex;gap:1px;margin-left:6px;flex-wrap:wrap;}
+.cappc{font-size:13px;opacity:.7;}
+.pbclk{font-family:'Playfair Display',serif;font-size:19px;font-weight:700;color:var(--nv);padding:3px 9px;background:var(--iv);border-radius:3px;border:1px solid var(--ln);display:flex;align-items:center;gap:4px;min-width:82px;justify-content:center;}
+.pbclk.tick{background:var(--nv);color:var(--gd);border-color:var(--nv);}
+.pbclk.low{color:var(--red);animation:pulse 1s infinite;}
+@keyframes pulse{0%,100%{opacity:1;}50%{opacity:.55;}}
+
+/* BOARD */
+.bwrap{position:relative;background:linear-gradient(135deg,var(--wd),var(--mh) 50%,var(--wd));padding:14px;border-radius:4px;box-shadow:0 8px 32px rgba(0,0,0,.28);align-self:center;}
+.board{border:3px solid var(--nv);box-shadow:0 0 0 1px var(--gd);}
+.brow{display:flex;}
+.sq{width:60px;height:60px;position:relative;display:flex;align-items:center;justify-content:center;cursor:pointer;user-select:none;}
+@media(max-width:640px){.sq{width:10.5vw;height:10.5vw;}}
+.sq-l{background:#F0D9B5;}.sq-d{background:#B58863;}
+.sq-sel{box-shadow:inset 0 0 0 3px var(--gd);}
+.sq-last{background:rgba(245,200,66,.4)!important;}
+.sq-chk{animation:chkp 1.4s infinite;}
+@keyframes chkp{0%,100%{background-color:rgba(139,46,58,.45);}50%{background-color:rgba(139,46,58,.72);}}
+.sq-rk{position:absolute;top:2px;left:3px;font-size:9px;font-weight:700;color:rgba(28,43,74,.6);font-family:'Playfair Display',serif;}
+.sq-fl{position:absolute;bottom:1px;right:3px;font-size:9px;font-weight:700;color:rgba(28,43,74,.6);font-family:'Playfair Display',serif;}
+.pc{font-size:40px;line-height:1;filter:drop-shadow(1px 2px 2px rgba(0,0,0,.4));transition:transform .1s;pointer-events:none;}
+@media(max-width:640px){.pc{font-size:7vw;}}
+.pc-w{color:#fff;text-shadow:0 0 1px #000,0 1px 0 #000,1px 0 0 #000;}
+.pc-b{color:var(--ink);}
+.sq:hover .pc{transform:scale(1.06);}
+.mdot{position:absolute;width:22%;height:22%;background:rgba(28,43,74,.33);border-radius:50%;}
+.cring{position:absolute;inset:5%;border:4px solid rgba(28,43,74,.38);border-radius:50%;}
+.res-ov{position:absolute;inset:14px;display:flex;align-items:center;justify-content:center;background:rgba(28,43,74,.86);backdrop-filter:blur(4px);border-radius:2px;animation:fi .4s;}
+@keyframes fi{from{opacity:0;}to{opacity:1;}}
+.res{text-align:center;color:#fff;padding:24px 36px;border:2px solid var(--gd);border-radius:3px;}
+.res-h{font-family:'Playfair Display',serif;font-size:30px;font-weight:800;color:var(--gd);margin-bottom:4px;}
+.res-s{font-size:13px;}
+.gr-acts{display:flex;justify-content:flex-end;margin-top:2px;}
+
+/* SIDE PANEL */
+.side{background:var(--pa);border:1px solid var(--ln);border-radius:3px;display:flex;flex-direction:column;max-height:580px;overflow:hidden;}
+.stabs{display:flex;border-bottom:1px solid var(--ln);}
+.stab{flex:1;background:transparent;border:none;padding:10px;font-family:inherit;font-size:12px;color:var(--mt);cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px;border-bottom:2px solid transparent;transition:all .15s;}
+.stab.on{color:var(--nv);border-bottom-color:var(--gd);font-weight:600;}
+.chat{display:flex;flex-direction:column;flex:1;min-height:0;}
+.chatlist{flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:7px;}
+.chat-empty{color:var(--mt);font-style:italic;text-align:center;padding:14px;font-size:12px;}
+.cmsg{display:flex;flex-direction:column;max-width:85%;}
+.cmsg.mine{align-self:flex-end;align-items:flex-end;}
+.cauthor{font-size:9px;color:var(--mt);margin-bottom:2px;font-weight:600;}
+.cbub{background:var(--iv);padding:6px 9px;border-radius:10px;font-size:12px;border:1px solid var(--ln);}
+.cmsg.mine .cbub{background:var(--nv);color:#fff;border-color:var(--nv);}
+.chatinp{display:flex;gap:6px;padding:8px;border-top:1px solid var(--ln);}
+.chatinp input{flex:1;border:1px solid var(--ln);background:var(--iv);padding:6px 8px;font-family:inherit;font-size:12px;border-radius:3px;outline:none;}
+.chatinp input:focus{border-color:var(--gd);}
+.chat-dis{padding:8px;text-align:center;font-size:10px;color:var(--mt);border-top:1px solid var(--ln);font-style:italic;}
+.mvs{display:flex;flex-direction:column;flex:1;min-height:0;}
+.mvs-hdr{display:grid;grid-template-columns:30px 1fr 1fr;padding:6px 10px;font-size:9px;letter-spacing:1px;text-transform:uppercase;color:var(--mt);font-weight:600;border-bottom:1px solid var(--ln);}
+.mvs-list{flex:1;overflow-y:auto;padding:2px 0;}
+.mrow{display:grid;grid-template-columns:30px 1fr 1fr;padding:3px 10px;font-size:12px;border-bottom:1px dashed rgba(217,205,180,.4);}
+.mnum{color:var(--mt);font-weight:600;}
+.mcell{font-family:'Courier New',monospace;color:var(--nv);}
+.mvs-empty{padding:14px;text-align:center;color:var(--mt);font-size:11px;font-style:italic;}
+
+/* PROMO */
+.promo{background:var(--pa);padding:20px 26px;border-radius:3px;border:2px solid var(--gd);box-shadow:0 20px 60px rgba(0,0,0,.3);}
+.promo-t{font-family:'Playfair Display',serif;font-size:16px;color:var(--nv);margin-bottom:10px;text-align:center;}
+.promo-row{display:flex;gap:7px;}
+.promo-btn{width:56px;height:56px;background:var(--iv);border:1px solid var(--ln);border-radius:3px;cursor:pointer;font-size:32px;display:flex;align-items:center;justify-content:center;transition:all .15s;}
+.promo-btn:hover{background:var(--gd);transform:translateY(-2px);}
+
+/* SAVING INDICATOR */
+.saving{font-size:11px;color:var(--mt);font-style:italic;}
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// ── MSAL (SharePoint auth) ────────────────────────────────────
+const msalInstance = new msal.PublicClientApplication({
+  auth: {
+    clientId: "00000003-0000-0ff1-ce00-000000000000", // SharePoint app ID
+    authority: `https://login.microsoftonline.com/common`,
+    redirectUri: window.location.href.split("?")[0],
+  },
+  cache: { cacheLocation: "localStorage", storeAuthStateInCookie: true },
+});
+
+const SP_SCOPES = [`${CONFIG.siteUrl}/.default`];
+
+async function getToken() {
+  const accounts = msalInstance.getAllAccounts();
+  if (!accounts.length) throw new Error("Not signed in");
+  try {
+    const r = await msalInstance.acquireTokenSilent({ scopes: SP_SCOPES, account: accounts[0] });
+    return r.accessToken;
+  } catch {
+    const r = await msalInstance.acquireTokenPopup({ scopes: SP_SCOPES });
+    return r.accessToken;
+  }
+}
+
+// ── SharePoint REST API helpers ───────────────────────────────
+const SP_API = `${CONFIG.siteUrl}/_api/web/lists`;
+
+async function spGet(list, filter = "") {
+  const token = await getToken();
+  const url = `${SP_API}/getbytitle('${list}')/items?$top=500${filter ? "&$filter=" + filter : ""}`;
+  const r = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json;odata=nometadata" }
+  });
+  const d = await r.json();
+  return d.value || [];
+}
+
+async function spCreate(list, fields) {
+  const token = await getToken();
+  const r = await fetch(`${SP_API}/getbytitle('${list}')/items`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json;odata=nometadata",
+      "Content-Type": "application/json;odata=nometadata",
+    },
+    body: JSON.stringify(fields),
+  });
+  return r.json();
+}
+
+async function spUpdate(list, itemId, fields) {
+  const token = await getToken();
+  await fetch(`${SP_API}/getbytitle('${list}')/items(${itemId})`, {
+    method: "MERGE",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json;odata=nometadata",
+      "Content-Type": "application/json;odata=nometadata",
+      "IF-MATCH": "*",
+      "X-HTTP-Method": "MERGE",
+    },
+    body: JSON.stringify(fields),
+  });
+}
+
+// ── Data layer ────────────────────────────────────────────────
+async function dbGetGame(gameId) {
+  const items = await spGet("ChessGames", `Title eq '${gameId}'`);
+  if (!items.length) return null;
+  try { return { _id: items[0].Id, ...JSON.parse(items[0].GameState) }; } catch { return null; }
+}
+
+async function dbSaveGame(game) {
+  const items = await spGet("ChessGames", `Title eq '${game.id}'`);
+  const fields = {
+    Title: game.id,
+    WhitePlayer: game.white,
+    BlackPlayer: game.black,
+    Status: game.status,
+    Winner: game.winner || "",
+    CreatedAt: game.createdAt,
+    GameState: JSON.stringify(game),
+  };
+  if (items.length) await spUpdate("ChessGames", items[0].Id, fields);
+  else await spCreate("ChessGames", fields);
+}
+
+async function dbAllGames() {
+  const items = await spGet("ChessGames");
+  return items.map(i => { try { return { _id: i.Id, ...JSON.parse(i.GameState) }; } catch { return null; } })
+    .filter(Boolean).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+async function dbGetInvites(userId) {
+  const items = await spGet("ChessInvites", `Status eq 'pending'`);
+  return items
+    .filter(i => i.FromPlayer === userId || i.ToPlayer === userId)
+    .map(i => ({ _id: i.Id, id: i.Title, from: i.FromPlayer, to: i.ToPlayer, fromName: i.FromName, toName: i.ToName, status: i.Status, gameId: i.GameId || null, createdAt: i.CreatedAt }));
+}
+
+async function dbCreateInvite(invite) {
+  await spCreate("ChessInvites", {
+    Title: invite.id, FromPlayer: invite.from, ToPlayer: invite.to,
+    FromName: invite.fromName, ToName: invite.toName,
+    Status: "pending", GameId: "", CreatedAt: invite.createdAt,
+  });
+}
+
+async function dbUpdateInvite(itemId, fields) {
+  await spUpdate("ChessInvites", itemId, fields);
+}
+
+async function dbGetStats() {
+  const items = await spGet("ChessStats");
+  return items.map(i => ({ _id: i.Id, userId: i.Title, wins: i.Wins || 0, draws: i.Draws || 0, losses: i.Losses || 0 }))
+    .sort((a, b) => (b.wins * 3 + b.draws) - (a.wins * 3 + a.draws));
+}
+
+async function dbRecordResult(game) {
+  const update = async (userId, outcome) => {
+    const items = await spGet("ChessStats", `Title eq '${userId}'`);
+    if (items.length) {
+      await spUpdate("ChessStats", items[0].Id, {
+        Wins:   (items[0].Wins   || 0) + (outcome === "win"  ? 1 : 0),
+        Draws:  (items[0].Draws  || 0) + (outcome === "draw" ? 1 : 0),
+        Losses: (items[0].Losses || 0) + (outcome === "loss" ? 1 : 0),
+      });
+    } else {
+      await spCreate("ChessStats", { Title: userId, Wins: outcome==="win"?1:0, Draws: outcome==="draw"?1:0, Losses: outcome==="loss"?1:0 });
+    }
+  };
+  if (["checkmate","resigned","timeout"].includes(game.status)) {
+    if (game.winner === "w") { await update(game.white, "win");  await update(game.black, "loss"); }
+    else                     { await update(game.black, "win");  await update(game.white, "loss"); }
+  } else if (["stalemate","draw"].includes(game.status)) {
+    await update(game.white, "draw"); await update(game.black, "draw");
+  }
+}
+
+// ── Power Automate triggers ───────────────────────────────────
+async function triggerChallengeEmail(invite, toStaff, fromStaff) {
+  if (!CONFIG.challengeFlowUrl || CONFIG.challengeFlowUrl.startsWith("YOUR")) return;
+  try {
+    await fetch(CONFIG.challengeFlowUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        toEmail:    toStaff.email,
+        toName:     toStaff.name,
+        fromName:   fromStaff.name,
+        inviteId:   invite.id,
+        appUrl:     CONFIG.appUrl,
+      }),
+    });
+  } catch(e) { console.warn("Challenge flow trigger failed:", e); }
+}
+
+async function triggerResultNotification(game) {
+  if (!CONFIG.resultFlowUrl || CONFIG.resultFlowUrl.startsWith("YOUR")) return;
+  const white = staffById(game.white), black = staffById(game.black);
+  let headline = "", outcome = "";
+  if (game.status === "checkmate") {
+    const w = game.winner==="w"?white:black, l = game.winner==="w"?black:white;
+    headline = `♟️ ${w.name} defeated ${l.name}`; outcome = "Checkmate";
+  } else if (game.status === "resigned") {
+    const w = game.winner==="w"?white:black, l = game.winner==="w"?black:white;
+    headline = `♟️ ${w.name} defeated ${l.name}`; outcome = `${l.name} resigned`;
+  } else if (game.status === "timeout") {
+    const w = game.winner==="w"?white:black, l = game.winner==="w"?black:white;
+    headline = `♟️ ${w.name} defeated ${l.name} on time`; outcome = "Flag fell";
+  } else {
+    headline = `♟️ ${white.name} and ${black.name} drew`; outcome = game.status==="stalemate"?"Stalemate":"Draw";
+  }
+  try {
+    await fetch(CONFIG.resultFlowUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ headline, outcome, moves: game.moves.length, white: white.name, black: black.name }),
+    });
+  } catch(e) { console.warn("Result flow trigger failed:", e); }
+}
+
+// ── Chess engine ──────────────────────────────────────────────
+const initialBoard=()=>[["r","n","b","q","k","b","n","r"],["p","p","p","p","p","p","p","p"],[".",".",".",".",".",".",".","."],[".",".",".",".",".",".",".","."],[".",".",".",".",".",".",".","."],[".",".",".",".",".",".",".","."],["P","P","P","P","P","P","P","P"],["R","N","B","Q","K","B","N","R"]];
+const pCol=p=>p==="."?null:p===p.toUpperCase()?"w":"b";
+const inB=(r,c)=>r>=0&&r<8&&c>=0&&c<8;
+const pseudoMoves=(board,r,c,state)=>{const piece=board[r][c];if(piece===".")return[];const color=pCol(piece),moves=[],p=piece.toLowerCase();const add=(nr,nc,meta={})=>{if(!inB(nr,nc))return false;const t=board[nr][nc];if(t==="."){moves.push({from:[r,c],to:[nr,nc],...meta});return"empty";}if(pCol(t)!==color){moves.push({from:[r,c],to:[nr,nc],capture:true,...meta});return"capture";}return"blocked";};const slide=(dr,dc)=>{let nr=r+dr,nc=c+dc;while(inB(nr,nc)){const res=add(nr,nc);if(res==="empty"){nr+=dr;nc+=dc;continue;}break;}};if(p==="p"){const dir=color==="w"?-1:1,sR=color==="w"?6:1,pR=color==="w"?0:7;if(inB(r+dir,c)&&board[r+dir][c]==="."){if(r+dir===pR)moves.push({from:[r,c],to:[r+dir,c],promotion:true});else moves.push({from:[r,c],to:[r+dir,c]});if(r===sR&&board[r+2*dir][c]===".")moves.push({from:[r,c],to:[r+2*dir,c],doublePawn:true});}for(const dc of[-1,1]){const nr=r+dir,nc=c+dc;if(!inB(nr,nc))continue;const t=board[nr][nc];if(t!=="."&&pCol(t)!==color){if(nr===pR)moves.push({from:[r,c],to:[nr,nc],capture:true,promotion:true});else moves.push({from:[r,c],to:[nr,nc],capture:true});}if(state.enPassant&&state.enPassant[0]===nr&&state.enPassant[1]===nc)moves.push({from:[r,c],to:[nr,nc],capture:true,enPassant:true});}}else if(p==="n"){for(const[dr,dc]of[[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]])add(r+dr,c+dc);}else if(p==="b"){for(const[dr,dc]of[[-1,-1],[-1,1],[1,-1],[1,1]])slide(dr,dc);}else if(p==="r"){for(const[dr,dc]of[[-1,0],[1,0],[0,-1],[0,1]])slide(dr,dc);}else if(p==="q"){for(const[dr,dc]of[[-1,-1],[-1,1],[1,-1],[1,1],[-1,0],[1,0],[0,-1],[0,1]])slide(dr,dc);}else if(p==="k"){for(let dr=-1;dr<=1;dr++)for(let dc=-1;dc<=1;dc++){if(dr===0&&dc===0)continue;add(r+dr,c+dc);}const rights=state.castling[color],br=color==="w"?7:0,opp=color==="w"?"b":"w";if(r===br&&c===4){if(rights.k&&board[br][5]==="."&&board[br][6]==="."&&!sqAtt(board,br,4,opp)&&!sqAtt(board,br,5,opp)&&!sqAtt(board,br,6,opp))moves.push({from:[r,c],to:[br,6],castle:"k"});if(rights.q&&board[br][1]==="."&&board[br][2]==="."&&board[br][3]==="."&&!sqAtt(board,br,4,opp)&&!sqAtt(board,br,3,opp)&&!sqAtt(board,br,2,opp))moves.push({from:[r,c],to:[br,2],castle:"q"});}}return moves;};
+const sqAtt=(board,r,c,by)=>{for(let ar=0;ar<8;ar++)for(let ac=0;ac<8;ac++){const p=board[ar][ac];if(p==="."||pCol(p)!==by)continue;const piece=p.toLowerCase();if(piece==="p"){const dir=by==="w"?-1:1;for(const dc of[-1,1])if(ar+dir===r&&ac+dc===c)return true;}else if(piece==="n"){for(const[dr,dc]of[[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]])if(ar+dr===r&&ac+dc===c)return true;}else if(piece==="k"){for(let dr=-1;dr<=1;dr++)for(let dc=-1;dc<=1;dc++){if(dr===0&&dc===0)continue;if(ar+dr===r&&ac+dc===c)return true;}}else{const dirs=[];if(piece==="b"||piece==="q")dirs.push([-1,-1],[-1,1],[1,-1],[1,1]);if(piece==="r"||piece==="q")dirs.push([-1,0],[1,0],[0,-1],[0,1]);for(const[dr,dc]of dirs){let nr=ar+dr,nc=ac+dc;while(inB(nr,nc)){if(nr===r&&nc===c)return true;if(board[nr][nc]!==".")break;nr+=dr;nc+=dc;}}}}return false;};
+const findKing=(board,color)=>{const t=color==="w"?"K":"k";for(let r=0;r<8;r++)for(let c=0;c<8;c++)if(board[r][c]===t)return[r,c];return null;};
+const inChk=(board,color)=>{const k=findKing(board,color);if(!k)return false;return sqAtt(board,k[0],k[1],color==="w"?"b":"w");};
+const applyMv=(board,state,move,pp="q")=>{const nb=board.map(r=>[...r]);const[fr,fc]=move.from,[tr,tc]=move.to;const piece=nb[fr][fc],color=pCol(piece);if(move.enPassant){const cr=color==="w"?tr+1:tr-1;nb[cr][tc]=".";}nb[tr][tc]=piece;nb[fr][fc]=".";if(move.promotion)nb[tr][tc]=color==="w"?pp.toUpperCase():pp.toLowerCase();if(move.castle==="k"){const br=color==="w"?7:0;nb[br][5]=nb[br][7];nb[br][7]=".";}else if(move.castle==="q"){const br=color==="w"?7:0;nb[br][3]=nb[br][0];nb[br][0]=".";}const ns={castling:{w:{...state.castling.w},b:{...state.castling.b}},enPassant:null};if(piece.toLowerCase()==="k")ns.castling[color]={k:false,q:false};if(piece.toLowerCase()==="r"){const br=color==="w"?7:0;if(fr===br&&fc===0)ns.castling[color].q=false;if(fr===br&&fc===7)ns.castling[color].k=false;}const opp=color==="w"?"b":"w",obr=opp==="w"?7:0;if(tr===obr&&tc===0)ns.castling[opp].q=false;if(tr===obr&&tc===7)ns.castling[opp].k=false;if(move.doublePawn)ns.enPassant=[(fr+tr)/2,tc];return{board:nb,state:ns};};
+const legalMvs=(board,state,r,c)=>{const piece=board[r][c];if(piece===".")return[];const color=pCol(piece);return pseudoMoves(board,r,c,state).filter(m=>{const{board:nb}=applyMv(board,state,m);return!inChk(nb,color);});};
+const allLegal=(board,state,color)=>{const res=[];for(let r=0;r<8;r++)for(let c=0;c<8;c++)if(board[r][c]!=="."&&pCol(board[r][c])===color)res.push(...legalMvs(board,state,r,c));return res;};
+const gStatus=(board,state,turn)=>{const moves=allLegal(board,state,turn),chk=inChk(board,turn);if(moves.length===0)return chk?"checkmate":"stalemate";return chk?"check":"active";};
+const toNotation=(board,move,pp)=>{const piece=board[move.from[0]][move.from[1]],p=piece.toLowerCase();const files="abcdefgh",ranks="87654321",toSq=files[move.to[1]]+ranks[move.to[0]];if(move.castle==="k")return"O-O";if(move.castle==="q")return"O-O-O";const pl={k:"K",q:"Q",r:"R",b:"B",n:"N",p:""}[p];return`${pl}${(p==="p"&&move.capture)?files[move.from[1]]:""}${move.capture?"x":""}${toSq}${move.promotion?"="+pp.toUpperCase():""}`;};
+const SYM={K:"♔",Q:"♕",R:"♖",B:"♗",N:"♘",P:"♙",k:"♚",q:"♛",r:"♜",b:"♝",n:"♞",p:"♟"};
+const sym=p=>SYM[p]||"";
+const tod=()=>{const h=new Date().getHours();return h<12?"morning":h<17?"afternoon":"evening";};
+const fmtClk=ms=>{if(ms<=0)return"0:00";const m=Math.floor(ms/60000),s=Math.floor((ms%60000)/1000);return`${m}:${s.toString().padStart(2,"0")}`;};
+const newId=()=>`${Date.now()}_${Math.random().toString(36).slice(2,7)}`;
+
+function capturedPieces(game,capColor){
+  const init={w:{p:8,n:2,b:2,r:2,q:1},b:{p:8,n:2,b:2,r:2,q:1}},vc=capColor==="w"?"b":"w",present={p:0,n:0,b:0,r:0,q:0};
+  for(let r=0;r<8;r++)for(let c=0;c<8;c++){const piece=game.board[r][c];if(piece==="."||pCol(piece)!==vc)continue;const p=piece.toLowerCase();if(present[p]!==undefined)present[p]++;}
+  const out=[];for(const p of["q","r","b","n","p"]){const d=init[vc][p]-present[p];for(let i=0;i<d;i++)out.push(vc==="w"?p.toUpperCase():p);}
+  return out;
+}
+
+// ── APP ───────────────────────────────────────────────────────
+function App() {
+  const [status, setStatus] = useState("loading"); // loading | auth | pick | ready
+  const [me,     setMe]     = useState(null);
+  const [error,  setError]  = useState(null);
+  const [view,   setView]   = useState("lobby");
+  const [gameId, setGameId] = useState(null);
+
+  useEffect(() => {
+    // Check localStorage for saved name first (no auth needed for name picker approach)
+    const saved = localStorage.getItem("mc_chess_user");
+    if (saved && STAFF.find(s => s.id === saved)) {
+      setMe(STAFF.find(s => s.id === saved));
+      setStatus("ready");
+    } else {
+      setStatus("pick");
+    }
+  }, []);
+
+  const pickName = (staff) => {
+    localStorage.setItem("mc_chess_user", staff.id);
+    setMe(staff);
+    setStatus("ready");
+  };
+
+  const signOut = () => {
+    localStorage.removeItem("mc_chess_user");
+    setMe(null);
+    setStatus("pick");
+    setView("lobby");
+    setGameId(null);
+  };
+
+  if (status === "loading") return (
+    <div className="splash">
+      <div className="splash-crest">♔</div>
+      <div className="splash-title">Montessori Chess</div>
+      <div className="splash-sub">Loading…</div>
+    </div>
+  );
+
+  if (status === "pick") return (
+    <div className="splash">
+      <div className="splash-crest">♔</div>
+      <div className="picker">
+        <div className="picker-title">Montessori Chess</div>
+        <div className="picker-sub">Select your name to play. Your browser will remember you.</div>
+        <div className="picker-grid">
+          {STAFF.map(s => (
+            <button key={s.id} className="picker-btn" onClick={() => pickName(s)}>
+              <div className="pbn">{s.name}</div>
+              <div className="pbr">{s.role}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="app">
+      <Header me={me} onSignOut={signOut} />
+      {view === "lobby" && (
+        <Lobby me={me} onOpenGame={(id, spec) => { setGameId(id); setView(spec ? "spec" : "game"); }} />
+      )}
+      {(view === "game" || view === "spec") && (
+        <GameRoom me={me} gameId={gameId} spectating={view === "spec"} onLeave={() => { setView("lobby"); setGameId(null); }} />
+      )}
+    </div>
+  );
+}
+
+// ── HEADER ────────────────────────────────────────────────────
+function Header({ me, onSignOut }) {
+  return (
+    <header className="hdr">
+      <div className="hdr-l">
+        <div className="hcrest">♔</div>
+        <div><div className="htitle">Montessori Chess</div><div className="hsub">The Salon</div></div>
+      </div>
+      <div className="hdr-r">
+        <div><div className="hme-name">{me.name}</div><div className="hme-role">{me.role}</div></div>
+        <button className="hso" onClick={onSignOut} title="Switch user">↩</button>
+      </div>
+    </header>
+  );
+}
+
+// ── LOBBY ─────────────────────────────────────────────────────
+function Lobby({ me, onOpenGame }) {
+  const [invites, setInvites] = useState([]);
+  const [games,   setGames]   = useState([]);
+  const [lb,      setLb]      = useState([]);
+  const [chlOpen, setChlOpen] = useState(false);
+  const [tab,     setTab]     = useState("my");
+  const [loading, setLoading] = useState(true);
+  const [spError, setSpError] = useState(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [inv, allG, stats] = await Promise.all([
+        dbGetInvites(me.id),
+        dbAllGames(),
+        dbGetStats(),
+      ]);
+      setInvites(inv);
+      setGames(allG);
+      setLb(stats);
+      setSpError(null);
+    } catch(e) {
+      console.error(e);
+      setSpError("Could not connect to SharePoint. Check the CONFIG settings.");
+    } finally {
+      setLoading(false);
+    }
+  }, [me]);
+
+  useEffect(() => { refresh(); const t = setInterval(refresh, 5000); return () => clearInterval(t); }, [refresh]);
+
+  const myActive  = games.filter(g => g.status === "active" && (g.white === me.id || g.black === me.id));
+  const watchable = games.filter(g => g.status === "active" && g.white !== me.id && g.black !== me.id);
+  const finished  = games.filter(g => g.status !== "active");
+
+  return (
+    <div className="lobby">
+      {spError && <div className="splash-err" style={{marginBottom:16}}>{spError}</div>}
+      <div className="hero">
+        <div>
+          <div className="kicker">Good {tod()}</div>
+          <h2 className="heading">Pull up a chair.</h2>
+          <p className="hbody">Challenge a colleague, watch a game in progress, or check the standings.</p>
+        </div>
+        <button className="chlbtn" onClick={() => setChlOpen(true)}>⚔ Challenge a colleague</button>
+      </div>
+
+      {invites.length > 0 && (
+        <div className="inv-strip">
+          {invites.map(inv => (
+            <InviteCard key={inv.id} invite={inv} me={me} onAction={refresh} onOpenGame={onOpenGame} />
+          ))}
+        </div>
+      )}
+
+      <div className="tabs">
+        <button className={`tab ${tab==="my"?"on":""}`}    onClick={() => setTab("my")}>⚔ Your games {myActive.length > 0 && <span className="pill">{myActive.length}</span>}</button>
+        <button className={`tab ${tab==="watch"?"on":""}`} onClick={() => setTab("watch")}>👁 Watch live {watchable.length > 0 && <span className="pill">{watchable.length}</span>}</button>
+        <button className={`tab ${tab==="lb"?"on":""}`}    onClick={() => setTab("lb")}>🏆 Leaderboard</button>
+        <button className={`tab ${tab==="hist"?"on":""}`}  onClick={() => setTab("hist")}>🕘 Recent games</button>
+      </div>
+
+      {loading ? (
+        <div className="empty"><div className="empty-b">Connecting to SharePoint…</div></div>
+      ) : (
+        <div>
+          {tab === "my"    && (myActive.length === 0  ? <Empty t="No games in play"       b="Challenge someone — the board is ready." /> : <div className="ggrid">{myActive.map(g => <GameCard key={g.id} game={g} me={me} onOpen={() => onOpenGame(g.id, false)} />)}</div>)}
+          {tab === "watch" && (watchable.length === 0 ? <Empty t="Nothing to watch"       b="No games in progress right now." />         : <div className="ggrid">{watchable.map(g => <GameCard key={g.id} game={g} me={me} onOpen={() => onOpenGame(g.id, true)} spectate />)}</div>)}
+          {tab === "lb"    && <Leaderboard stats={lb} me={me} />}
+          {tab === "hist"  && (finished.length === 0  ? <Empty t="No completed games yet" b="Finished games will appear here." />         : <div className="ggrid">{finished.map(g => <GameCard key={g.id} game={g} me={me} onOpen={() => onOpenGame(g.id, true)} replay />)}</div>)}
+        </div>
+      )}
+
+      {chlOpen && <ChallengeModal me={me} onClose={() => setChlOpen(false)} onSent={refresh} />}
+    </div>
+  );
+}
+
+function Empty({ t, b }) {
+  return <div className="empty"><div className="empty-t">{t}</div><div className="empty-b">{b}</div></div>;
+}
+
+// ── INVITE CARD ───────────────────────────────────────────────
+function InviteCard({ invite, me, onAction, onOpenGame }) {
+  const isRec = invite.to === me.id;
+  const otherName = isRec ? invite.fromName : invite.toName;
+  const [busy, setBusy] = useState(false);
+
+  const accept = async () => {
+    setBusy(true);
+    const gameId = `g_${newId()}`;
+    const whiteIsFrom = Math.random() < 0.5;
+    const white = whiteIsFrom ? invite.from : invite.to;
+    const black = whiteIsFrom ? invite.to   : invite.from;
+    const now = Date.now();
+    const game = {
+      id: gameId, white, black,
+      board: initialBoard(),
+      state: { castling: { w:{k:true,q:true}, b:{k:true,q:true} }, enPassant: null },
+      turn: "w", status: "active", winner: null,
+      moves: [], whiteTimeMs: 10*60*1000, blackTimeMs: 10*60*1000,
+      lastMoveAt: now, createdAt: now, chat: [],
+    };
+    await dbSaveGame(game);
+    await dbUpdateInvite(invite._id, { Status: "accepted", GameId: gameId });
+    onAction();
+    onOpenGame(gameId, false);
+  };
+
+  const decline = async () => { setBusy(true); await dbUpdateInvite(invite._id, { Status: "declined" }); onAction(); };
+  const cancel  = async () => { setBusy(true); await dbUpdateInvite(invite._id, { Status: "cancelled" }); onAction(); };
+
+  return (
+    <div className="inv-card">
+      <div className="inv-icon">⚔</div>
+      <div className="inv-body">
+        <div className="inv-title">
+          {isRec ? <><strong>{otherName}</strong> has challenged you to a game</> : <>Awaiting <strong>{otherName}</strong> — challenge sent by email</>}
+        </div>
+        <div className="inv-sub">{isRec ? "10-minute match · Colours assigned at random" : "They'll receive an email with Accept / Decline buttons"}</div>
+      </div>
+      <div className="inv-actions">
+        {isRec
+          ? (<><button className="btn-p" disabled={busy} onClick={accept}>✓ Accept</button><button className="btn-g" disabled={busy} onClick={decline}>✕ Decline</button></>)
+          : (<button className="btn-g" disabled={busy} onClick={cancel}>✕ Cancel</button>)}
+      </div>
+    </div>
+  );
+}
+
+// ── CHALLENGE MODAL ───────────────────────────────────────────
+function ChallengeModal({ me, onClose, onSent }) {
+  const [sel,  setSel]  = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+
+  const send = async () => {
+    if (!sel) return;
+    setBusy(true);
+    const toStaff = staffById(sel);
+    const invite = { id: `inv_${newId()}`, from: me.id, to: sel, fromName: me.name, toName: toStaff.name, status: "pending", createdAt: Date.now() };
+    await dbCreateInvite(invite);
+    await triggerChallengeEmail(invite, toStaff, me);
+    setSent(true);
+    setTimeout(() => { onSent(); onClose(); }, 1800);
+  };
+
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="modal" onClick={e => e.stopPropagation()}>
+        <div className="mhdr">
+          <h3>Challenge a colleague</h3>
+          <button className="mclose" onClick={onClose}>✕</button>
+        </div>
+        <div className="mbody">
+          {sent ? (
+            <div style={{textAlign:"center",padding:"24px 0",color:"var(--nv)"}}>
+              <div style={{fontSize:32,marginBottom:8}}>✉️</div>
+              <div style={{fontWeight:600,marginBottom:4}}>Challenge sent!</div>
+              <div style={{fontSize:12,color:"var(--mt)"}}>An email has been sent to {staffById(sel)?.name}.</div>
+            </div>
+          ) : (
+            <div className="chlist">
+              {STAFF.filter(s => s.id !== me.id).map(s => (
+                <button key={s.id} className={`chopt ${sel===s.id?"sel":""}`} onClick={() => setSel(s.id)}>
+                  <div className="coav">{s.name.split(" ").map(n => n[0]).slice(0,2).join("")}</div>
+                  <div style={{flex:1}}><div className="con">{s.name}</div><div className="cor">{s.role}</div></div>
+                  {sel === s.id && <span style={{color:"var(--gd2)"}}>✓</span>}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {!sent && (
+          <div className="mftr">
+            <button className="btn-g" onClick={onClose}>Cancel</button>
+            <button className="btn-p" disabled={!sel || busy} onClick={send}>
+              {busy ? "Sending…" : "⚔ Send challenge"}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── GAME CARD ─────────────────────────────────────────────────
+function GameCard({ game, me, onOpen, spectate, replay }) {
+  const white = staffById(game.white), black = staffById(game.black);
+  const myColor = game.white===me.id?"w":game.black===me.id?"b":null;
+  const yourTurn = myColor && game.turn===myColor && game.status==="active";
+  const rl = () => {
+    if(game.status==="active")return"In play";
+    if(game.status==="checkmate")return`${game.winner==="w"?"White":"Black"} wins — checkmate`;
+    if(game.status==="stalemate")return"Draw — stalemate";
+    if(game.status==="resigned")return`${game.winner==="w"?"White":"Black"} wins — resignation`;
+    if(game.status==="timeout")return`${game.winner==="w"?"White":"Black"} wins on time`;
+    return game.status;
+  };
+  return (
+    <button className={`gcard ${yourTurn?"yturn":""}`} onClick={onOpen}>
+      <div className="gcpl">
+        <div className="gcp"><div className="gcdisc gcdisc-w">♔</div><div className="gcpn">{white?.name}</div></div>
+        <div className="gcvs">vs</div>
+        <div className="gcp blk"><div className="gcdisc gcdisc-b">♚</div><div className="gcpn">{black?.name}</div></div>
+      </div>
+      <div className="gcft">
+        <div className="gcst">{rl()}</div>
+        {yourTurn && <div className="gcturn">Your move</div>}
+        {spectate  && <div className="gcw">👁 Watch</div>}
+        {replay    && <div className="gcw">🕘 Replay</div>}
+      </div>
+    </button>
+  );
+}
+
+// ── LEADERBOARD ───────────────────────────────────────────────
+function Leaderboard({ stats, me }) {
+  if (!stats.length) return <Empty t="No games played yet" b="The leaderboard fills as games are played." />;
+  return (
+    <div className="lb">
+      <div className="lb-hdr"><div>#</div><div>Player</div><div className="lb-col">W</div><div className="lb-col">D</div><div className="lb-col">L</div><div className="lb-col lb-pts">Pts</div></div>
+      {stats.map((s, i) => {
+        const staff = staffById(s.userId); if (!staff) return null;
+        return (
+          <div key={s.userId} className={`lb-row ${s.userId===me.id?"me":""}`}>
+            <div className="lb-rk">{i+1}</div>
+            <div><div className="lb-pn">{staff.name}</div><div className="lb-pr">{staff.role}</div></div>
+            <div className="lb-col">{s.wins}</div>
+            <div className="lb-col">{s.draws}</div>
+            <div className="lb-col">{s.losses}</div>
+            <div className="lb-col lb-pts">{s.wins*3+s.draws}</div>
+          </div>
+        );
+      })}
+      <div className="lb-note">3 pts for a win · 1 pt for a draw</div>
+    </div>
+  );
+}
+
+// ── GAME ROOM ─────────────────────────────────────────────────
+function GameRoom({ me, gameId, spectating, onLeave }) {
+  const [game,      setGame]      = useState(null);
+  const [sel,       setSel]       = useState(null);
+  const [dots,      setDots]      = useState([]);
+  const [promo,     setPromo]     = useState(null);
+  const [chatDraft, setChatDraft] = useState("");
+  const [showChat,  setShowChat]  = useState(true);
+  const [tick,      setTick]      = useState(Date.now());
+  const [saving,    setSaving]    = useState(false);
+  const lock = useRef(false);
+
+  const myColor  = game ? (game.white===me.id?"w":game.black===me.id?"b":null) : null;
+  const isPlayer = !!myColor && !spectating;
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => { const g = await dbGetGame(gameId); if (!cancelled && g) setGame(g); };
+    load(); const t = setInterval(load, 4000); return () => { cancelled = true; clearInterval(t); };
+  }, [gameId]);
+
+  useEffect(() => { const t = setInterval(() => setTick(Date.now()), 300); return () => clearInterval(t); }, []);
+
+  useEffect(() => {
+    if (!game || game.status!=="active" || !isPlayer || myColor!==game.turn) return;
+    const elapsed = Date.now() - game.lastMoveAt;
+    const myTime  = myColor==="w" ? game.whiteTimeMs : game.blackTimeMs;
+    if (elapsed >= myTime) doSave({ ...game, status:"timeout", winner:myColor==="w"?"b":"w", whiteTimeMs:myColor==="w"?0:game.whiteTimeMs, blackTimeMs:myColor==="b"?0:game.blackTimeMs }, true);
+  }, [tick]);
+
+  const doSave = async (updated, doStats = false) => {
+    if (lock.current) return; lock.current = true; setSaving(true);
+    setGame(updated);
+    await dbSaveGame(updated);
+    if (doStats && updated.status !== "active") {
+      await dbRecordResult(updated);
+      await triggerResultNotification(updated);
+    }
+    setSaving(false); lock.current = false;
+  };
+
+  if (!game) return <div className="empty"><div className="empty-b">Opening the board…</div></div>;
+
+  const flip = myColor === "b";
+  const rows = flip?[7,6,5,4,3,2,1,0]:[0,1,2,3,4,5,6,7];
+  const cols = flip?[7,6,5,4,3,2,1,0]:[0,1,2,3,4,5,6,7];
+
+  const onSqClick = (r, c) => {
+    if (spectating || game.status!=="active" || myColor!==game.turn) return;
+    const piece = game.board[r][c];
+    if (sel) {
+      const [sr,sc] = sel;
+      const moves = legalMvs(game.board, game.state, sr, sc);
+      const mv = moves.find(m => m.to[0]===r && m.to[1]===c);
+      if (mv) { if (mv.promotion) { setPromo({move:mv}); return; } execMove(mv); return; }
+      if (piece !== "." && pCol(piece) === myColor) { setSel([r,c]); setDots(legalMvs(game.board, game.state, r, c).map(m => m.to)); return; }
+      setSel(null); setDots([]); return;
+    }
+    if (piece !== "." && pCol(piece) === myColor) { setSel([r,c]); setDots(legalMvs(game.board, game.state, r, c).map(m => m.to)); }
+  };
+
+  const execMove = (move, pp = "q") => {
+    const ts = Date.now(), elapsed = ts - game.lastMoveAt;
+    const {board:nb, state:ns} = applyMv(game.board, game.state, move, pp);
+    const newTurn = game.turn==="w"?"b":"w";
+    let wMs = game.whiteTimeMs, bMs = game.blackTimeMs;
+    if (game.turn==="w") wMs=Math.max(0,wMs-elapsed); else bMs=Math.max(0,bMs-elapsed);
+    const notation = toNotation(game.board, move, pp);
+    const gst = gStatus(nb, ns, newTurn);
+    let finalStatus = "active", winner = null;
+    if (gst==="checkmate") { finalStatus="checkmate"; winner=game.turn; }
+    else if (gst==="stalemate") { finalStatus="stalemate"; }
+    const mr = { notation: notation+(gst==="checkmate"?"#":gst==="check"?"+":""), from:move.from, to:move.to, color:game.turn, ts };
+    setSel(null); setDots([]); setPromo(null);
+    doSave({ ...game, board:nb, state:ns, turn:newTurn, whiteTimeMs:wMs, blackTimeMs:bMs, lastMoveAt:ts, moves:[...game.moves, mr], status:finalStatus, winner }, finalStatus !== "active");
+  };
+
+  const resign = async () => {
+    if (!isPlayer || game.status!=="active") return;
+    await doSave({ ...game, status:"resigned", winner:myColor==="w"?"b":"w" }, true);
+  };
+
+  const sendChat = async () => {
+    if (!chatDraft.trim()) return;
+    const updated = { ...game, chat: [...(game.chat||[]), { from:me.id, text:chatDraft.trim(), ts:Date.now() }] };
+    setChatDraft(""); await doSave(updated, false);
+  };
+
+  const wMs = game.status==="active"&&game.turn==="w" ? Math.max(0, game.whiteTimeMs-(Date.now()-game.lastMoveAt)) : game.whiteTimeMs;
+  const bMs = game.status==="active"&&game.turn==="b" ? Math.max(0, game.blackTimeMs-(Date.now()-game.lastMoveAt)) : game.blackTimeMs;
+  const inCheckSq = (() => { if ((game.status==="active"||game.status==="checkmate") && inChk(game.board, game.turn)) return findKing(game.board, game.turn); return null; })();
+
+  return (
+    <div className="gr">
+      <div className="gr-top">
+        <button className="gr-back" onClick={onLeave}>← Back to the salon</button>
+        <div style={{display:"flex",gap:10,alignItems:"center"}}>
+          {saving && <span className="saving">Saving…</span>}
+          {spectating && <div className="gr-spec">👁 Spectating</div>}
+        </div>
+      </div>
+      <div className="gr-layout">
+        <div className="gr-main">
+          <PlayerBar color="b" staff={staffById(game.black)} clockMs={bMs} active={game.status==="active"&&game.turn==="b"} isMe={me.id===game.black} captured={capturedPieces(game,"w")} />
+          <div className="bwrap">
+            <div className="board">
+              {rows.map((r, ri) => (
+                <div key={r} className="brow">
+                  {cols.map((c, ci) => {
+                    const piece = game.board[r][c], isL = (r+c)%2===0;
+                    const isSel  = sel && sel[0]===r && sel[1]===c;
+                    const isDot  = dots.some(d => d[0]===r && d[1]===c), isCap = isDot && piece!==".";
+                    const lm     = game.moves.length ? game.moves[game.moves.length-1] : null;
+                    const isLast = lm && ((lm.from[0]===r&&lm.from[1]===c)||(lm.to[0]===r&&lm.to[1]===c));
+                    const isChk  = inCheckSq && inCheckSq[0]===r && inCheckSq[1]===c;
+                    return (
+                      <div key={c} className={`sq ${isL?"sq-l":"sq-d"} ${isSel?"sq-sel":""} ${isLast?"sq-last":""} ${isChk?"sq-chk":""}`} onClick={() => onSqClick(r, c)}>
+                        {ci===0 && <div className="sq-rk">{"87654321"[r]}</div>}
+                        {ri===rows.length-1 && <div className="sq-fl">{"abcdefgh"[c]}</div>}
+                        {piece!=="." && <div className={`pc ${pCol(piece)==="w"?"pc-w":"pc-b"}`}>{sym(piece)}</div>}
+                        {isDot && !isCap && <div className="mdot"/>}
+                        {isDot && isCap  && <div className="cring"/>}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+            {game.status !== "active" && (
+              <div className="res-ov"><div className="res">
+                {game.status==="checkmate" && <><div className="res-h">Checkmate</div><div className="res-s">{staffById(game.winner==="w"?game.white:game.black)?.name} wins</div></>}
+                {game.status==="stalemate" && <><div className="res-h">Stalemate</div><div className="res-s">Drawn position</div></>}
+                {game.status==="resigned"  && <><div className="res-h">Resignation</div><div className="res-s">{staffById(game.winner==="w"?game.white:game.black)?.name} wins</div></>}
+                {game.status==="timeout"   && <><div className="res-h">Flag fell</div><div className="res-s">{staffById(game.winner==="w"?game.white:game.black)?.name} wins on time</div></>}
+              </div></div>
+            )}
+          </div>
+          <PlayerBar color="w" staff={staffById(game.white)} clockMs={wMs} active={game.status==="active"&&game.turn==="w"} isMe={me.id===game.white} captured={capturedPieces(game,"b")} />
+          {isPlayer && game.status==="active" && (
+            <div className="gr-acts">
+              <button className="btn-g danger" onClick={() => { if (window.confirm("Resign the game?")) resign(); }}>⚑ Resign</button>
+            </div>
+          )}
+        </div>
+
+        <aside className="side">
+          <div className="stabs">
+            <button className={`stab ${showChat?"on":""}`}  onClick={() => setShowChat(true)}>💬 Chat</button>
+            <button className={`stab ${!showChat?"on":""}`} onClick={() => setShowChat(false)}>🕘 Moves</button>
+          </div>
+          {showChat
+            ? <ChatPanel game={game} me={me} draft={chatDraft} setDraft={setChatDraft} onSend={sendChat} disabled={spectating} />
+            : <MovesPanel moves={game.moves} />}
+        </aside>
+      </div>
+
+      {promo && (
+        <div className="overlay" onClick={() => setPromo(null)}>
+          <div className="promo" onClick={e => e.stopPropagation()}>
+            <div className="promo-t">Promote pawn to:</div>
+            <div className="promo-row">
+              {["q","r","b","n"].map(p => {
+                const l = myColor==="w" ? p.toUpperCase() : p;
+                return <button key={p} className="promo-btn" onClick={() => execMove(promo.move, p)}><span className={myColor==="w"?"pc-w":"pc-b"}>{sym(l)}</span></button>;
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PlayerBar({ color, staff, clockMs, active, isMe, captured }) {
+  const low = clockMs < 30000;
+  return (
+    <div className={`pb ${active?"on":""}`}>
+      <div className="pb-l">
+        <div className={`pbdisc ${color==="w"?"pbdisc-w":"pbdisc-b"}`}>{color==="w"?"♔":"♚"}</div>
+        <div>
+          <div className="pbnm">{staff?.name}{isMe && <span className="pbyou">you</span>}</div>
+          <div className="pbrl">{staff?.role}</div>
+        </div>
+        <div className="pbcap">{captured.map((p,i) => <span key={i} className="cappc">{sym(p)}</span>)}</div>
+      </div>
+      <div className={`pbclk ${active?"tick":""} ${low?"low":""}`}>⏱ {fmtClk(clockMs)}</div>
+    </div>
+  );
+}
+
+function ChatPanel({ game, me, draft, setDraft, onSend, disabled }) {
+  const ref = useRef(null);
+  useEffect(() => { if (ref.current) ref.current.scrollTop = ref.current.scrollHeight; }, [game.chat?.length]);
+  const chat = game.chat || [];
+  return (
+    <div className="chat">
+      <div className="chatlist" ref={ref}>
+        {chat.length === 0 && <div className="chat-empty">Say hello. A quiet word between moves.</div>}
+        {chat.map((m,i) => {
+          const staff = staffById(m.from), mine = m.from === me.id;
+          return <div key={i} className={`cmsg ${mine?"mine":""}`}>{!mine && <div className="cauthor">{staff?.name}</div>}<div className="cbub">{m.text}</div></div>;
+        })}
+      </div>
+      {!disabled
+        ? <div className="chatinp"><input value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key==="Enter") onSend(); }} placeholder="A quick word…" maxLength={200}/><button onClick={onSend} className="btn-p" style={{padding:"6px 10px"}}>➤</button></div>
+        : <div className="chat-dis">Spectators can't send messages</div>}
+    </div>
+  );
+}
+
+function MovesPanel({ moves }) {
+  if (!moves.length) return <div className="mvs-empty">No moves yet.</div>;
+  const pairs = [];
+  for (let i = 0; i < moves.length; i += 2) pairs.push({ num: i/2+1, w: moves[i], b: moves[i+1] });
+  return (
+    <div className="mvs">
+      <div className="mvs-hdr"><div>#</div><div>White</div><div>Black</div></div>
+      <div className="mvs-list">{pairs.map(p => <div key={p.num} className="mrow"><div className="mnum">{p.num}.</div><div className="mcell">{p.w?.notation||""}</div><div className="mcell">{p.b?.notation||""}</div></div>)}</div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
