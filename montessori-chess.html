@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Montessori Chess</title>
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/react.production.min.js"></script>
+  <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/lucide/0.383.0/umd/lucide.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    #root { width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useCallback } = React;
+    const { Crown, Swords, Users, Trophy, MessageCircle, Eye, History, LogOut, Send, X, Check, Clock, Flag } = lucide;
+
+    // ============================================================
+    // MONTESSORI CHESS
+    // A collaboration/engagement game for MC office staff
+    // ============================================================
+
+    // --- Staff roster (office staff at Montessori Care) ---
+    const STAFF = [
+      { id: "chris",   name: "Chris Omeissah",   role: "CEO" },
+      { id: "amey",    name: "Amey Borkar",      role: "AI Transformation Lead" },
+      { id: "james",   name: "James Webb",       role: "Rostering Manager" },
+      { id: "shaheen", name: "Shaheen Asad",     role: "Client Relations / NDIS" },
+      { id: "alex",    name: "Alex Loucas",      role: "Marketing Manager" },
+      { id: "jessica", name: "Jessica Yang",     role: "HR Manager" },
+      { id: "joe",     name: "Joe",              role: "BDM" },
+      { id: "connor",  name: "Connor Quinlan",   role: "CRM" },
+      { id: "kim",     name: "Kim Turnbull",     role: "Head of Nursing" },
+      { id: "john",    name: "John Ta",          role: "Senior Finance Manager" },
+      { id: "dave",    name: "Dave",             role: "Technical Infrastructure" },
+      { id: "marcus",  name: "Marcus Fasanella-Heap", role: "Rostering Intern" },
+      { id: "alberto", name: "Alberto Lopez",    role: "DSL / Field Enforcement" },
+      { id: "trina",   name: "Trina",            role: "Recruitment Intern" },
+    ];
+
+    const staffById = (id) => STAFF.find(s => s.id === id);
+
+    // ============================================================
+    // CHESS ENGINE (simplified)
+    // ============================================================
+
+    const initialBoard = () => {
+      return [
+        ["r","n","b","q","k","b","n","r"],
+        ["p","p","p","p","p","p","p","p"],
+        [".",".",".",".",".",".",".","."],
+        [".",".",".",".",".",".",".","."],
+        [".",".",".",".",".",".",".","."],
+        [".",".",".",".",".",".",".","."],
+        ["P","P","P","P","P","P","P","P"],
+        ["R","N","B","Q","K","B","N","R"],
+      ];
+    };
+
+    const pieceColor = (p) => {
+      if (p === ".") return null;
+      return p === p.toUpperCase() ? "w" : "b";
+    };
+
+    const inBounds = (r, c) => r >= 0 && r < 8 && c >= 0 && c < 8;
+
+    const pseudoMoves = (board, r, c, state) => {
+      const piece = board[r][c];
+      if (piece === ".") return [];
+      const color = pieceColor(piece);
+      const moves = [];
+      const p = piece.toLowerCase();
+
+      const add = (nr, nc, meta = {}) => {
+        if (!inBounds(nr, nc)) return false;
+        const target = board[nr][nc];
+        if (target === ".") { moves.push({ from:[r,c], to:[nr,nc], ...meta }); return "empty"; }
+        if (pieceColor(target) !== color) { moves.push({ from:[r,c], to:[nr,nc], capture:true, ...meta }); return "capture"; }
+        return "blocked";
+      };
+
+      const slide = (dr, dc) => {
+        let nr = r + dr, nc = c + dc;
+        while (inBounds(nr, nc)) {
+          const res = add(nr, nc);
+          if (res === "empty") { nr += dr; nc += dc; continue; }
+          break;
+        }
+      };
+
+      if (p === "p") {
+        const dir = color === "w" ? -1 : 1;
+        const startRow = color === "w" ? 6 : 1;
+        const promoRow = color === "w" ? 0 : 7;
+        if (inBounds(r+dir, c) && board[r+dir][c] === ".") {
+          if (r+dir === promoRow) moves.push({from:[r,c], to:[r+dir,c], promotion:true});
+          else moves.push({from:[r,c], to:[r+dir,c]});
+          if (r === startRow && board[r+2*dir][c] === ".") {
+            moves.push({from:[r,c], to:[r+2*dir,c], doublePawn:true});
+          }
+        }
+        for (const dc of [-1, 1]) {
+          const nr = r+dir, nc = c+dc;
+          if (!inBounds(nr, nc)) continue;
+          const target = board[nr][nc];
+          if (target !== "." && pieceColor(target) !== color) {
+            if (nr === promoRow) moves.push({from:[r,c], to:[nr,nc], capture:true, promotion:true});
+            else moves.push({from:[r,c], to:[nr,nc], capture:true});
+          }
+        }
+      } else if (p === "n") {
+        for (const [dr, dc] of [[2,1],[2,-1],[-2,1],[-2,-1],[1,2],[1,-2],[-1,2],[-1,-2]]) {
+          add(r+dr, c+dc);
+        }
+      } else if (p === "b") {
+        for (const [dr, dc] of [[1,1],[1,-1],[-1,1],[-1,-1]]) slide(dr, dc);
+      } else if (p === "r") {
+        for (const [dr, dc] of [[1,0],[-1,0],[0,1],[0,-1]]) slide(dr, dc);
+      } else if (p === "q") {
+        for (const [dr, dc] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]) slide(dr, dc);
+      } else if (p === "k") {
+        for (const [dr, dc] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]) add(r+dr, c+dc);
+      }
+      return moves;
+    };
+
+    const applyMove = (board, state, move) => {
+      const nb = board.map(r => [...r]);
+      const piece = nb[move.from[0]][move.from[1]];
+      nb[move.from[0]][move.from[1]] = ".";
+      let promotion = move.promotion ? "q" : null;
+      if (move.promotion) promotion = "q";
+      nb[move.to[0]][move.to[1]] = promotion ? (pieceColor(piece) === "w" ? "Q" : "q") : piece;
+      const ns = { ...state, lastMove: move, castled: false };
+      if (piece.toLowerCase() === "k" && Math.abs(move.from[1] - move.to[1]) === 2) {
+        ns.castled = true;
+      }
+      return { board: nb, state: ns };
+    };
+
+    const isInCheck = (board, color) => {
+      let kingPos = null;
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          if (board[r][c] === (color === "w" ? "K" : "k")) {
+            kingPos = [r, c];
+            break;
+          }
+        }
+      }
+      if (!kingPos) return false;
+      const enemyColor = color === "w" ? "b" : "w";
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          if (pieceColor(board[r][c]) === enemyColor) {
+            const moves = pseudoMoves(board, r, c, {});
+            if (moves.some(m => m.to[0] === kingPos[0] && m.to[1] === kingPos[1])) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    };
+
+    const legalMoves = (board, state, r, c) => {
+      if (!board[r][c] || board[r][c] === ".") return [];
+      const color = pieceColor(board[r][c]);
+      const pseudo = pseudoMoves(board, r, c, state);
+      return pseudo.filter(m => {
+        const { board: nb } = applyMove(board, state, m);
+        return !isInCheck(nb, color);
+      });
+    };
+
+    const allLegalMoves = (board, state, color) => {
+      const result = [];
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          if (board[r][c] !== "." && pieceColor(board[r][c]) === color) {
+            result.push(...legalMoves(board, state, r, c));
+          }
+        }
+      }
+      return result;
+    };
+
+    const getGameStatus = (board, state, turn) => {
+      const moves = allLegalMoves(board, state, turn);
+      const inCheck = isInCheck(board, turn);
+      if (moves.length === 0) {
+        return inCheck ? "checkmate" : "stalemate";
+      }
+      return inCheck ? "check" : "active";
+    };
+
+    const storageGet = async (key) => {
+      try {
+        const res = await window.storage.get(key, true);
+        return res ? JSON.parse(res.value) : null;
+      } catch { return null; }
+    };
+
+    const storageSet = async (key, value) => {
+      try { await window.storage.set(key, JSON.stringify(value), true); return true; }
+      catch { return false; }
+    };
+
+    const storageList = async (prefix) => {
+      try {
+        const res = await window.storage.list(prefix, true);
+        return res?.keys || [];
+      } catch { return []; }
+    };
+
+    const storageDelete = async (key) => {
+      try { await window.storage.delete(key, true); } catch {}
+    };
+
+    const newGameId = () => `g_${Date.now()}_${Math.random().toString(36).slice(2,8)}`;
+
+    // ============================================================
+    // MAIN COMPONENT
+    // ============================================================
+
+    export default function MontessoriChess() {
+      const [me, setMe] = useState(null);
+      const [view, setView] = useState("lobby");
+      const [currentGameId, setCurrentGameId] = useState(null);
+
+      useEffect(() => {
+        const saved = window.name && window.name.startsWith("mc_chess_user:") ? window.name.slice(14) : null;
+        if (saved && STAFF.find(s => s.id === saved)) setMe(saved);
+      }, []);
+
+      useEffect(() => {
+        if (me) window.name = "mc_chess_user:" + me;
+      }, [me]);
+
+      if (!me) {
+        return (
+          <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", background: "#f5f5f5" }}>
+            <div style={{ background: "white", padding: "40px", borderRadius: "12px", boxShadow: "0 4px 12px rgba(0,0,0,0.1)", textAlign: "center" }}>
+              <h1 style={{ marginBottom: "20px", color: "#1C2B4A" }}>Montessori Chess</h1>
+              <p style={{ marginBottom: "20px", color: "#666" }}>Select your name to begin</p>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "10px" }}>
+                {STAFF.map(s => (
+                  <button
+                    key={s.id}
+                    onClick={() => setMe(s.id)}
+                    style={{
+                      padding: "12px",
+                      background: "#1B5FA8",
+                      color: "white",
+                      border: "none",
+                      borderRadius: "8px",
+                      cursor: "pointer",
+                      fontSize: "14px",
+                      fontWeight: "500"
+                    }}
+                  >
+                    {s.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      return (
+        <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", background: "#f5f5f5" }}>
+          <div style={{ background: "#1C2B4A", color: "white", padding: "16px 24px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <h1 style={{ fontSize: "24px", margin: 0 }}>♛ Montessori Chess</h1>
+            <button
+              onClick={() => { setMe(null); window.name = ""; setView("lobby"); }}
+              style={{ background: "rgba(255,255,255,0.2)", color: "white", border: "none", padding: "8px 16px", borderRadius: "6px", cursor: "pointer" }}
+            >
+              Sign out
+            </button>
+          </div>
+          <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <div style={{ background: "white", padding: "40px", borderRadius: "12px", boxShadow: "0 4px 12px rgba(0,0,0,0.1)", textAlign: "center" }}>
+              <p style={{ color: "#666", marginBottom: "20px" }}>Welcome, {staffById(me)?.name}!</p>
+              <p style={{ color: "#999", marginBottom: "20px", fontSize: "14px" }}>Montessori Chess is under development.</p>
+              <p style={{ color: "#999", fontSize: "14px" }}>Full game experience coming soon.</p>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<MontessoriChess />);
+  </script>
+</body>
+</html>
